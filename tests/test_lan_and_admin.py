@@ -125,3 +125,15 @@ def test_js_runtime_and_yt_opts():
     assert opts["match_filter"]({"duration": 3600}) is not None
     # Accepts 205s track
     assert opts["match_filter"]({"duration": 205}) is None
+
+
+def test_macos_app_bundle_dir_resolution(monkeypatch):
+    monkeypatch.setattr(config.sys, "platform", "darwin")
+    monkeypatch.setattr(config.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        config.sys,
+        "executable",
+        "/Users/test/Desktop/Spotiyutu.app/Contents/MacOS/spotiyutu",
+    )
+    app_dir = config.get_app_dir()
+    assert app_dir.name == "Desktop"

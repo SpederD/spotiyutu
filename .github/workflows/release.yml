@@ -1,0 +1,111 @@
+name: Build & Release (macOS & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon (M1-M4)
+            os: macos-15
+            asset: dist/spotiyutu-macos-apple-silicon.zip
+            artifact_name: spotiyutu-macos-apple-silicon
+          - name: macOS Intel (x86_64)
+            os: macos-15-intel
+            asset: dist/spotiyutu-macos-intel.zip
+            artifact_name: spotiyutu-macos-intel
+          - name: Windows (x64)
+            os: windows-latest
+            asset: dist/spotiyutu-windows-portable.zip
+            artifact_name: spotiyutu-windows-portable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12 & dependencies
+        run: |
+          uv python install 3.12
+          uv sync --dev
+
+      - name: Run unit tests
+        run: uv run pytest -v
+
+      - name: Build standalone executable & portable ZIP
+        run: uv run python build_exe.py
+
+      - name: Smoke test bundled macOS binary
+        if: runner.os == 'macOS'
+        run: |
+          ./dist/spotiyutu setup | tee setup_out.txt
+          grep -q "FFmpeg: OK" setup_out.txt
+          grep -q "JS Runtime (YouTube EJS): OK" setup_out.txt
+          # Verify bundled ffmpeg & qjs are static (no Homebrew dylib links)
+          ! otool -L bin/ffmpeg | grep -q "/opt/homebrew\|/usr/local"
+          ! otool -L bin/ffprobe | grep -q "/opt/homebrew\|/usr/local"
+          ! otool -L bin/qjs | grep -q "/opt/homebrew\|/usr/local"
+
+      - name: Smoke test bundled Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = & .\dist\spotiyutu.exe setup | Out-String
+          Write-Output $out
+          if ($out -notmatch "FFmpeg: OK") { throw "FFmpeg missing in built exe!" }
+          if ($out -notmatch "JS Runtime \(YouTube EJS\): OK") { throw "JS Runtime missing in built exe!" }
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.asset }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ### 🎵 Spotiyutu Hordozható Kiadások (Windows & macOS)
+
+            - **macOS (Apple Silicon – M1 / M2 / M3 / M4):** `spotiyutu-macos-apple-silicon.zip`
+            - **macOS (Intel MacBook):** `spotiyutu-macos-intel.zip`
+            - **Windows (64-bit):** `spotiyutu-windows-portable.zip`
+
+            Minden csomag 100%-ban önálló (tartalmazza a Pythont, a legfrissebb `yt-dlp` + `yt-dlp-ejs` motort, az FFmpeg/FFprobe-ot és a beépített QuickJS futtatót is).
+
+            #### 🍎 macOS első indítás:
+            1. Csomagold ki a ZIP fájlt.
+            2. Kattints jobb gombbal a **`Spotiyutu Indítása.command`** fájlra → **Megnyitás** (Open).
+          files: |
+            release-assets/*.zip

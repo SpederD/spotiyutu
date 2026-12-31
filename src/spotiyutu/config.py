@@ -1,4 +1,5 @@
 import os
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -6,10 +7,35 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+def _exe_name(base: str) -> str:
+    return f"{base}.exe" if sys.platform == "win32" else base
+
+
+def _ensure_executable(path: Path) -> None:
+    if sys.platform != "win32" and path.exists():
+        try:
+            mode = path.stat().st_mode
+            if not (mode & 0o111):
+                path.chmod(mode | 0o755)
+        except OSError:
+            pass
+
+
 def get_app_dir() -> Path:
-    """Return directory of executable (if bundled) or current working directory."""
+    """Return directory alongside executable/app bundle (if frozen) or current working directory."""
     if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
-        return Path(sys.executable).parent
+        exe_path = Path(sys.executable).resolve()
+        # If running from a macOS .app bundle (Foo.app/Contents/MacOS/spotiyutu),
+        # place downloads/ and .env next to the .app bundle rather than hidden inside it.
+        if (
+            sys.platform == "darwin"
+            and len(exe_path.parents) >= 4
+            and exe_path.parent.name == "MacOS"
+            and exe_path.parents[1].name == "Contents"
+            and exe_path.parents[2].suffix == ".app"
+        ):
+            return exe_path.parents[3]
+        return exe_path.parent
     return Path.cwd()
 
 
@@ -22,7 +48,7 @@ else:
 
 
 def out_dir() -> Path:
-    """Return download directory. Defaults to ./downloads next to script/exe."""
+    """Return download directory. Defaults to ./downloads next to script/executable."""
     raw = os.getenv("SPOTIYUTU_OUT", "").strip()
     if raw:
         p = Path(raw)
@@ -76,28 +102,53 @@ def spotify_cache() -> str:
     return str(p)
 
 
+def _prepend_to_path(bin_dir: str) -> None:
+    current = os.environ.get("PATH", "")
+    parts = current.split(os.pathsep) if current else []
+    if bin_dir not in parts:
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{current}" if current else bin_dir
+
+
 def get_ffmpeg_dir() -> str | None:
-    import shutil
+    ffmpeg_name = _exe_name("ffmpeg")
+    ffprobe_name = _exe_name("ffprobe")
 
     # 1. Check PyInstaller bundled temp folder (_MEIPASS)
     if hasattr(sys, "_MEIPASS"):
         meipass_path = Path(sys._MEIPASS)
-        if (meipass_path / "ffmpeg.exe").exists():
+        if (meipass_path / ffmpeg_name).exists():
+            _ensure_executable(meipass_path / ffmpeg_name)
+            _ensure_executable(meipass_path / ffprobe_name)
+            _prepend_to_path(str(meipass_path))
             return str(meipass_path)
 
-    # 2. Check executable/app folder (portable / alongside exe)
+    # 2. Check executable/app/bin folder (portable / alongside binary)
     app_dir = get_app_dir()
-    if (app_dir / "ffmpeg.exe").exists():
-        return str(app_dir)
-    if (app_dir / "ffmpeg" / "ffmpeg.exe").exists():
-        return str(app_dir / "ffmpeg")
+    for cand_dir in (
+        app_dir,
+        app_dir / "ffmpeg",
+        app_dir / "bin",
+        Path(__file__).resolve().parents[2] / "bin",
+    ):
+        if (cand_dir / ffmpeg_name).exists():
+            _ensure_executable(cand_dir / ffmpeg_name)
+            _ensure_executable(cand_dir / ffprobe_name)
+            _prepend_to_path(str(cand_dir))
+            return str(cand_dir)
 
     # 3. Check system PATH
     loc = shutil.which("ffmpeg")
     if loc:
         return str(Path(loc).parent)
 
-    # 4. Check imageio-ffmpeg bundled binary
+    # 4. Platform-specific standard installation paths
+    if sys.platform == "darwin":
+        for mac_bin in (Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+            if (mac_bin / "ffmpeg").exists():
+                _prepend_to_path(str(mac_bin))
+                return str(mac_bin)
+
+    # 5. Check imageio-ffmpeg bundled binary
     try:
         import imageio_ffmpeg
 
@@ -105,30 +156,34 @@ def get_ffmpeg_dir() -> str | None:
         if exe_raw and Path(exe_raw).exists():
             exe_p = Path(exe_raw)
             bin_dir = exe_p.parent
-            named_ffmpeg = bin_dir / "ffmpeg.exe"
+            named_ffmpeg = bin_dir / ffmpeg_name
             if not named_ffmpeg.exists():
                 try:
                     shutil.copy(exe_p, named_ffmpeg)
                 except Exception:
                     pass
-            os.environ["PATH"] = f"{bin_dir};" + os.environ.get("PATH", "")
+            _ensure_executable(named_ffmpeg)
+            _prepend_to_path(str(bin_dir))
             return str(bin_dir)
     except Exception:
         pass
 
-    # 5. Check common installation locations (e.g. WinGet packages, Program Files)
-    candidates = []
-    local_app_data = os.getenv("LOCALAPPDATA")
-    if local_app_data:
-        candidates.append(Path(local_app_data) / "Microsoft" / "WinGet" / "Packages")
-    candidates.append(Path("C:/Program Files/ffmpeg/bin"))
+    # 6. Windows common installation locations (WinGet packages, Program Files)
+    if sys.platform == "win32":
+        candidates = []
+        local_app_data = os.getenv("LOCALAPPDATA")
+        if local_app_data:
+            candidates.append(
+                Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+            )
+        candidates.append(Path("C:/Program Files/ffmpeg/bin"))
 
-    for base in candidates:
-        if base.exists():
-            for exe in base.rglob("ffmpeg.exe"):
-                bin_dir = str(exe.parent)
-                os.environ["PATH"] = f"{bin_dir};" + os.environ.get("PATH", "")
-                return bin_dir
+        for base in candidates:
+            if base.exists():
+                for exe in base.rglob("ffmpeg.exe"):
+                    bin_dir = str(exe.parent)
+                    _prepend_to_path(bin_dir)
+                    return bin_dir
     return None
 
 
@@ -137,11 +192,13 @@ def check_ffmpeg() -> bool:
 
 
 def get_ffmpeg_exe() -> str | None:
-    """Return the absolute path to ffmpeg.exe binary."""
+    """Return the absolute path to ffmpeg binary."""
+    ffmpeg_name = _exe_name("ffmpeg")
     d = get_ffmpeg_dir()
     if d:
-        p = Path(d) / "ffmpeg.exe"
+        p = Path(d) / ffmpeg_name
         if p.exists():
+            _ensure_executable(p)
             return str(p)
     try:
         import imageio_ffmpeg
@@ -152,23 +209,25 @@ def get_ffmpeg_exe() -> str | None:
 
 
 def get_quickjs_exe() -> str | None:
-    """Locate bundled or installed QuickJS (qjs.exe) executable for yt-dlp EJS."""
-    import shutil
+    """Locate bundled or installed QuickJS (qjs / qjs.exe) executable for yt-dlp EJS."""
+    qjs_name = _exe_name("qjs")
 
     # 1. PyInstaller bundled temp folder (_MEIPASS)
     if hasattr(sys, "_MEIPASS"):
-        meipass_qjs = Path(sys._MEIPASS) / "qjs.exe"
+        meipass_qjs = Path(sys._MEIPASS) / qjs_name
         if meipass_qjs.exists():
+            _ensure_executable(meipass_qjs)
             return str(meipass_qjs)
 
     # 2. Alongside executable / project bin folder
     app_dir = get_app_dir()
     for cand in (
-        app_dir / "qjs.exe",
-        app_dir / "bin" / "qjs.exe",
-        Path(__file__).resolve().parents[2] / "bin" / "qjs.exe",
+        app_dir / qjs_name,
+        app_dir / "bin" / qjs_name,
+        Path(__file__).resolve().parents[2] / "bin" / qjs_name,
     ):
         if cand.exists():
+            _ensure_executable(cand)
             return str(cand)
 
     # 3. System PATH
@@ -180,23 +239,33 @@ def get_quickjs_exe() -> str | None:
 
 def get_js_runtimes() -> dict[str, dict]:
     """Return yt-dlp js_runtimes config enabling deno/node/bun plus bundled QuickJS fallback."""
-    import shutil
-
     runtimes: dict[str, dict] = {}
 
-    if shutil.which("deno"):
-        runtimes["deno"] = {}
+    deno_exe = shutil.which("deno")
+    if not deno_exe and sys.platform == "darwin":
+        for p in (Path("/opt/homebrew/bin/deno"), Path("/usr/local/bin/deno")):
+            if p.exists():
+                deno_exe = str(p)
+                break
+    if deno_exe:
+        runtimes["deno"] = {"path": deno_exe}
 
     node_exe = shutil.which("node")
-    if not node_exe:
+    if not node_exe and sys.platform == "win32":
         default_node = Path("C:/Program Files/nodejs/node.exe")
         if default_node.exists():
             node_exe = str(default_node)
+    elif not node_exe and sys.platform == "darwin":
+        for p in (Path("/opt/homebrew/bin/node"), Path("/usr/local/bin/node")):
+            if p.exists():
+                node_exe = str(p)
+                break
     if node_exe:
         runtimes["node"] = {"path": node_exe}
 
-    if shutil.which("bun"):
-        runtimes["bun"] = {}
+    bun_exe = shutil.which("bun")
+    if bun_exe:
+        runtimes["bun"] = {"path": bun_exe}
 
     qjs_exe = get_quickjs_exe()
     if qjs_exe:
@@ -210,12 +279,19 @@ def get_js_runtimes() -> dict[str, dict]:
 
 
 def check_js_runtime() -> bool:
-    import shutil
-
     if any(shutil.which(r) for r in ("deno", "node", "bun", "qjs", "quickjs")):
         return True
-    if Path("C:/Program Files/nodejs/node.exe").exists():
+    if sys.platform == "win32" and Path("C:/Program Files/nodejs/node.exe").exists():
         return True
+    if sys.platform == "darwin":
+        for p in (
+            Path("/opt/homebrew/bin/node"),
+            Path("/usr/local/bin/node"),
+            Path("/opt/homebrew/bin/deno"),
+            Path("/usr/local/bin/deno"),
+        ):
+            if p.exists():
+                return True
     return get_quickjs_exe() is not None
 
 

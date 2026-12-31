@@ -38,13 +38,18 @@
 
 ## Használat
 
-### 🚀 Önálló Windows Program (.exe) – Másik PC-n való használathoz!
+### 🚀 Önálló Hordozható Program (Windows & macOS) – Telepítés nélkül!
 
-Az alkalmazásból készült egy **100%-ban önálló, hordozható Windows futtatható fájl**, amely tartalmazza a Python környezetet, az összes könyvtárat, a statikus felületet és az **FFmpeg** binárisokat is.
+Az alkalmazásból készül **100%-ban önálló, hordozható futtatható kiadás Windowsra és macOS-re (Apple Silicon M1–M4 és Intel MacBook)** is, amely tartalmazza a Python környezetet, az összes könyvtárat, a statikus felületet, a beépített QuickJS futtatót (`yt-dlp-ejs`) és a statikus **FFmpeg / FFprobe** binárisokat is.
 
-- **Fájl helye:** [`dist/spotiyutu.exe`](file:///s:/Etc%20projekt/spotiyutu/spotiyutu/dist/spotiyutu.exe) (vagy a tömörített [`dist/spotiyutu-windows-portable.zip`](file:///s:/Etc%20projekt/spotiyutu/spotiyutu/dist/spotiyutu-windows-portable.zip))
-- **Használat másik PC-n:** Csak másold át a pendrive-ra vagy küldd át a `spotiyutu.exe` fájlt. A célgépen **semmit sem kell telepíteni** (nem szükséges Python, git vagy FFmpeg).
-- **Indítás:** Duplán kattints a `spotiyutu.exe` fájlra az Intézőben, és a böngésződben azonnal betöltődik a grafikus kezelőfelület!
+- **Letöltés (Windows & macOS):** [GitHub Releases](https://github.com/SpederD/spotiyutu/releases)
+- **Windows:**
+  - Helyi build: [`dist/spotiyutu.exe`](file:///s:/Etc%20projekt/spotiyutu/spotiyutu/dist/spotiyutu.exe) / [`dist/spotiyutu-windows-portable.zip`](file:///s:/Etc%20projekt/spotiyutu/spotiyutu/dist/spotiyutu-windows-portable.zip)
+  - Indítás: dupla kattintás a `spotiyutu.exe` fájlra.
+- **macOS (Apple laptop – M1/M2/M3/M4 és Intel):**
+  - Csomag: `spotiyutu-macos-apple-silicon.zip` (M1/M2/M3/M4) vagy `spotiyutu-macos-intel.zip` (Intel Mac).
+  - Indítás: csomagold ki a ZIP-et, majd kattints jobb gombbal a **`Spotiyutu Indítása.command`** fájlra → **Megnyitás (Open)**. A Terminál ablakban megjelenik a helyi Wi-Fi (LAN) cím, a böngészőben pedig azonnal betöltődik a felület a QR-kóddal!
+  - Alapértelmezett letöltési mappa: a program melletti `downloads/` mappa.
 
 ---
 
