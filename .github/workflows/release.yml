@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - name: macOS Apple Silicon (M1-M4)
-            os: macos-15
+            os: macos-latest
             asset: dist/spotiyutu-macos-apple-silicon.zip
             artifact_name: spotiyutu-macos-apple-silicon
           - name: macOS Intel (x86_64)
