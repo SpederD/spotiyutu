@@ -7,16 +7,47 @@ import yt_dlp
 from . import config
 
 
-def _opts(out_tmpl: str, noplaylist: bool = True, bitrate: str = "320") -> dict:
-    opts = {
+def _duration_match_filter(expected_duration: float | None):
+    """Build a yt-dlp match_filter that blocks live streams and huge DJ mixes for track searches."""
+    if not expected_duration:
+        return None
+    max_dur = max(expected_duration * 1.6, expected_duration + 90.0)
+    min_dur = max(15.0, expected_duration * 0.45)
+
+    def _filter(info: dict, *, incomplete: bool = False):
+        if info.get("is_live") or info.get("live_status") in (
+            "is_live",
+            "is_upcoming",
+            "post_live",
+        ):
+            return "Élő adás vagy jövőbeli premier kihagyva"
+        dur = info.get("duration")
+        if dur and (dur > max_dur or dur < min_dur):
+            return (
+                f"Időtartam eltérés túl nagy ({dur}s vs várt {expected_duration:.0f}s)"
+            )
+        return None
+
+    return _filter
+
+
+def _opts(
+    out_tmpl: str,
+    noplaylist: bool = True,
+    bitrate: str = "320",
+    expected_duration: float | None = None,
+) -> dict:
+    opts: dict = {
         "format": "bestaudio[abr>=128]/bestaudio[ext=m4a]/bestaudio/best",
         "outtmpl": out_tmpl,
         "noplaylist": noplaylist,
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
         "retries": 3,
         "fragment_retries": 3,
         "nocheckcertificate": True,
+        "js_runtimes": config.get_js_runtimes(),
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
@@ -28,13 +59,28 @@ def _opts(out_tmpl: str, noplaylist: bool = True, bitrate: str = "320") -> dict:
     ff_dir = config.get_ffmpeg_dir()
     if ff_dir:
         opts["ffmpeg_location"] = ff_dir
+    mf = _duration_match_filter(expected_duration)
+    if mf is not None:
+        opts["match_filter"] = mf
     return opts
+
+
+def _extract_entry_url(entry: dict) -> str | None:
+    """Resolve a playable URL from a flat yt-dlp search result (YouTube or SoundCloud)."""
+    ie_key = (entry.get("ie_key") or "").lower()
+    raw_url = entry.get("url") or entry.get("webpage_url") or ""
+    if "soundcloud" in ie_key or "soundcloud.com" in raw_url:
+        return raw_url or None
+    vid = entry.get("id")
+    if vid:
+        return f"https://www.youtube.com/watch?v={vid}"
+    return raw_url or None
 
 
 def find_audio_candidates(
     query: str, expected_duration: float | None = None
 ) -> list[str]:
-    """Search YouTube and rank results to pick clean studio audio releases over music videos or DJ mixes."""
+    """Search YouTube (with SoundCloud fallback) and rank results to pick clean studio audio releases."""
     if query.startswith("http"):
         return [query]
 
@@ -50,7 +96,7 @@ def find_audio_candidates(
         title_words = [w for w in re.findall(r"\w+", title_part) if len(w) >= 2]
     artist_words = [w for w in re.findall(r"\w+", artist_part) if len(w) >= 3]
 
-    def score_entry(entry: dict, rank_idx: int) -> float:
+    def score_entry(entry: dict, rank_idx: int, is_soundcloud: bool = False) -> float:
         if not entry:
             return -9999.0
 
@@ -148,25 +194,31 @@ def find_audio_candidates(
             else:
                 score -= 50.0
 
+        # Slight preference for YouTube over SoundCloud when scores are otherwise tied
+        if is_soundcloud:
+            score -= 5.0
+
         return score
 
     search_queries = [
-        f"ytsearch6:{query}",
-        f"ytsearch5:{query} topic",
-        f"ytsearch5:{query} Audio",
+        (f"ytsearch6:{query}", False),
+        (f"ytsearch5:{query} topic", False),
+        (f"ytsearch5:{query} Audio", False),
+        (f"scsearch5:{query.replace(',', '')}", True),
     ]
     scored: list[tuple[float, str]] = []
-    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
 
     with yt_dlp.YoutubeDL(
         {
             "quiet": True,
             "no_warnings": True,
+            "noprogress": True,
             "extract_flat": True,
             "skip_download": True,
         }
     ) as ydl:
-        for sq in search_queries:
+        for sq, is_sc in search_queries:
             try:
                 res = ydl.extract_info(sq, download=False) or {}
                 entries = [e for e in (res.get("entries") or []) if e]
@@ -174,23 +226,28 @@ def find_audio_candidates(
                 entries = []
 
             for idx, e in enumerate(entries):
-                vid = e.get("id")
-                if not vid or vid in seen_ids:
+                url = _extract_entry_url(e)
+                if not url or url in seen_urls:
                     continue
-                seen_ids.add(vid)
-                s = score_entry(e, idx)
+                seen_urls.add(url)
+                s = score_entry(e, idx, is_soundcloud=is_sc)
                 if s > -1000:
-                    url = f"https://www.youtube.com/watch?v={vid}"
                     scored.append((s, url))
 
-            if any(item[0] >= 70 for item in scored):
+            # Stop early if we already have at least 2 strong YouTube candidates
+            strong = [item for item in scored if item[0] >= 70]
+            if not is_sc and len(strong) >= 2:
                 break
 
     if not scored:
+        if expected_duration:
+            raise RuntimeError(
+                f"Nem található megfelelő hosszúságú audio találat: {query}"
+            )
         return [f"ytsearch1:{query}"]
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [item[1] for item in scored[:3]]
+    return [item[1] for item in scored[:5]]
 
 
 def find_best_audio_match(query: str, expected_duration: float | None = None) -> str:
@@ -211,25 +268,46 @@ def download(
 
     if query_or_url.startswith("http"):
         targets = [query_or_url]
+        filter_dur = None
     else:
         targets = find_audio_candidates(
             query_or_url, expected_duration=expected_duration
         )
+        filter_dur = expected_duration
 
     last_err = None
     for target in targets:
         try:
             with yt_dlp.YoutubeDL(
-                _opts(out_tmpl, noplaylist=True, bitrate=bitrate)
+                _opts(
+                    out_tmpl,
+                    noplaylist=True,
+                    bitrate=bitrate,
+                    expected_duration=filter_dur,
+                )
             ) as ydl:
                 ydl.extract_info(target, download=True)
-            last_err = None
-            break
+            if (dest / f"{filename}.mp3").exists() or any(
+                (dest / f"{filename}{ext}").exists()
+                for ext in (".webm", ".m4a", ".opus", ".ogg", ".aac", ".flac")
+            ):
+                last_err = None
+                break
+            last_err = RuntimeError(f"A letöltés szűrve vagy kihagyva lett: {target}")
         except Exception as e:
             last_err = e
             # Clean up any partial files before retrying next candidate
             for part in dest.glob(f"{filename}.*"):
-                if part.suffix.lower() in (".part", ".ytdl", ".webm", ".m4a"):
+                if part.suffix.lower() in (
+                    ".part",
+                    ".ytdl",
+                    ".webm",
+                    ".m4a",
+                    ".opus",
+                    ".ogg",
+                    ".aac",
+                    ".tmp",
+                ):
                     try:
                         part.unlink()
                     except OSError:
@@ -279,6 +357,7 @@ def playlist_entries(url: str, limit: int | None = None) -> tuple[str, list[dict
         {
             "quiet": True,
             "no_warnings": True,
+            "noprogress": True,
             "extract_flat": True,
             "skip_download": True,
         }

@@ -11,6 +11,7 @@ ENV/
 # Build & Distribution
 build/
 dist/
+bin/
 *.spec
 
 # Downloads & Output

@@ -151,6 +151,74 @@ def get_ffmpeg_exe() -> str | None:
         return None
 
 
+def get_quickjs_exe() -> str | None:
+    """Locate bundled or installed QuickJS (qjs.exe) executable for yt-dlp EJS."""
+    import shutil
+
+    # 1. PyInstaller bundled temp folder (_MEIPASS)
+    if hasattr(sys, "_MEIPASS"):
+        meipass_qjs = Path(sys._MEIPASS) / "qjs.exe"
+        if meipass_qjs.exists():
+            return str(meipass_qjs)
+
+    # 2. Alongside executable / project bin folder
+    app_dir = get_app_dir()
+    for cand in (
+        app_dir / "qjs.exe",
+        app_dir / "bin" / "qjs.exe",
+        Path(__file__).resolve().parents[2] / "bin" / "qjs.exe",
+    ):
+        if cand.exists():
+            return str(cand)
+
+    # 3. System PATH
+    loc = shutil.which("qjs") or shutil.which("quickjs")
+    if loc:
+        return loc
+    return None
+
+
+def get_js_runtimes() -> dict[str, dict]:
+    """Return yt-dlp js_runtimes config enabling deno/node/bun plus bundled QuickJS fallback."""
+    import shutil
+
+    runtimes: dict[str, dict] = {}
+
+    if shutil.which("deno"):
+        runtimes["deno"] = {}
+
+    node_exe = shutil.which("node")
+    if not node_exe:
+        default_node = Path("C:/Program Files/nodejs/node.exe")
+        if default_node.exists():
+            node_exe = str(default_node)
+    if node_exe:
+        runtimes["node"] = {"path": node_exe}
+
+    if shutil.which("bun"):
+        runtimes["bun"] = {}
+
+    qjs_exe = get_quickjs_exe()
+    if qjs_exe:
+        runtimes["quickjs"] = {"path": qjs_exe}
+
+    # Always allow default auto-discovery as a fallback if nothing was explicitly matched
+    if not runtimes:
+        runtimes = {"deno": {}, "node": {}, "quickjs": {}}
+
+    return runtimes
+
+
+def check_js_runtime() -> bool:
+    import shutil
+
+    if any(shutil.which(r) for r in ("deno", "node", "bun", "qjs", "quickjs")):
+        return True
+    if Path("C:/Program Files/nodejs/node.exe").exists():
+        return True
+    return get_quickjs_exe() is not None
+
+
 def get_public_status(port: int = 8765) -> dict:
     """Public status visible to all guests - does NOT leak secrets or passwords."""
     cid, sec = spotify_creds()
@@ -159,6 +227,7 @@ def get_public_status(port: int = 8765) -> dict:
     target_out = out_dir()
     return {
         "has_ffmpeg": check_ffmpeg(),
+        "has_js_runtime": check_js_runtime(),
         "has_spotify_creds": bool(cid and sec),
         "is_logged_in": cache_file.exists() and cache_file.stat().st_size > 10,
         "local_ip": local_ip,

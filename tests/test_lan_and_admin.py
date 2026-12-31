@@ -106,3 +106,22 @@ def test_soundcloud_url():
     assert soundcloud.is_soundcloud("https://on.soundcloud.com/xyz123") is True
     assert soundcloud.is_soundcloud("https://open.spotify.com/track/123") is False
     assert soundcloud.is_soundcloud("https://www.youtube.com/watch?v=123") is False
+
+
+def test_js_runtime_and_yt_opts():
+    from spotiyutu import youtube
+
+    assert config.check_js_runtime() is True
+    runtimes = config.get_js_runtimes()
+    assert isinstance(runtimes, dict)
+    assert len(runtimes) >= 1
+    assert "quickjs" in runtimes or "node" in runtimes or "deno" in runtimes
+
+    opts = youtube._opts("out.%(ext)s", expected_duration=200.0)
+    assert "js_runtimes" in opts
+    assert opts["noprogress"] is True
+    assert callable(opts.get("match_filter"))
+    # Rejects 1-hour DJ mix when looking for a 200s track
+    assert opts["match_filter"]({"duration": 3600}) is not None
+    # Accepts 205s track
+    assert opts["match_filter"]({"duration": 205}) is None

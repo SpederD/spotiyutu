@@ -3,6 +3,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import requests
+
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -11,6 +13,27 @@ if sys.platform == "win32":
         pass
 
 from spotiyutu import config
+
+QUICKJS_URL = (
+    "https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/"
+    "qjs-windows-x86_64.exe"
+)
+
+
+def ensure_quickjs() -> Path:
+    """Ensure portable QuickJS binary (qjs.exe) is available for bundling into the .exe."""
+    existing = config.get_quickjs_exe()
+    if existing and Path(existing).exists():
+        return Path(existing)
+
+    bin_dir = Path("bin")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    qjs_path = bin_dir / "qjs.exe"
+    print(f"[+] QuickJS letöltése (YouTube EJS JS-futtató): {QUICKJS_URL}")
+    r = requests.get(QUICKJS_URL, timeout=60)
+    r.raise_for_status()
+    qjs_path.write_bytes(r.content)
+    return qjs_path.resolve()
 
 
 def build():
@@ -34,6 +57,9 @@ def build():
 
     print(f"[+] FFmpeg binárisok észlelve: {ffmpeg_dir}")
 
+    qjs_exe = ensure_quickjs()
+    print(f"[+] QuickJS bináris észlelve: {qjs_exe}")
+
     static_dir = Path("src/spotiyutu/static").resolve()
     if not static_dir.exists():
         raise RuntimeError(f"Hiányzik a statikus könyvtár: {static_dir}")
@@ -55,6 +81,8 @@ def build():
         f"{ffmpeg_exe};.",
         "--add-binary",
         f"{ffprobe_exe};.",
+        "--add-binary",
+        f"{qjs_exe};.",
         "--paths",
         "src",
         "--hidden-import",
@@ -96,6 +124,10 @@ def build():
         "--hidden-import",
         "yt_dlp",
         "--hidden-import",
+        "yt_dlp_ejs",
+        "--collect-data",
+        "yt_dlp_ejs",
+        "--hidden-import",
         "mutagen",
         "--hidden-import",
         "qrcode",
@@ -103,6 +135,8 @@ def build():
         "qrcode.image.svg",
         "--copy-metadata",
         "yt-dlp",
+        "--copy-metadata",
+        "yt-dlp-ejs",
         "--copy-metadata",
         "spotipy",
         "--copy-metadata",

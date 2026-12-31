@@ -204,6 +204,9 @@ def setup():
     print(
         f"FFmpeg: {'[green]OK[/green]' if cfg['has_ffmpeg'] else '[red]HIÁNYZIK[/red]'}"
     )
+    print(
+        f"JS Runtime (YouTube EJS): {'[green]OK[/green]' if cfg['has_js_runtime'] else '[red]HIÁNYZIK[/red]'}"
+    )
     print(f"Célmappa: [cyan]{cfg['out_dir']}[/cyan]")
     print(f"Helyi IP (LAN): [yellow]{cfg['local_ip']}[/yellow]")
     print(

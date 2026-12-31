@@ -226,7 +226,15 @@ def download_youtube_track(
     out = out or config.out_dir()
     from yt_dlp import YoutubeDL
 
-    with YoutubeDL({"quiet": True, "noplaylist": True}) as ydl:
+    with YoutubeDL(
+        {
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "noplaylist": True,
+            "js_runtimes": config.get_js_runtimes(),
+        }
+    ) as ydl:
         info = ydl.extract_info(url, download=False)
         title = info.get("title", "yt-audio")
     meta = {
